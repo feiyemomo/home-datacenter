@@ -44,6 +44,9 @@ type DaguManager struct {
 	subListenersMu sync.Mutex
 	subListeners   map[string]chan bool
 
+	deviceStatusMu sync.Mutex
+	deviceStatus   map[string]int
+
 	// Active play sessions: SN -> *DaguPlaySession
 	sessionsMu sync.Mutex
 	sessions   map[string]*DaguPlaySession
@@ -80,6 +83,7 @@ func NewDaguManager(phone, password string) *DaguManager {
 		deviceID:   "home-datacenter-bridge",
 		subscribed:   make(map[string]bool),
 		subListeners: make(map[string]chan bool),
+		deviceStatus: make(map[string]int),
 		sessions:     make(map[string]*DaguPlaySession),
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 		stopCh:     make(chan struct{}),
@@ -429,9 +433,17 @@ func (m *DaguManager) readLoop(conn *websocket.Conn) {
 		if err := json.Unmarshal(msg, &raw); err == nil {
 			if raw.State == 90 || raw.Code == 90 {
 				var items []struct {
-					SN string `json:"sn"`
+					SN     string `json:"sn"`
+					Status int    `json:"status"`
 				}
 				_ = json.Unmarshal(raw.Data, &items)
+				m.deviceStatusMu.Lock()
+				for _, it := range items {
+					if it.SN != "" {
+						m.deviceStatus[it.SN] = it.Status
+					}
+				}
+				m.deviceStatusMu.Unlock()
 				m.subListenersMu.Lock()
 				for _, it := range items {
 					if ch, exists := m.subListeners[it.SN]; exists {
@@ -451,6 +463,18 @@ func (m *DaguManager) readLoop(conn *websocket.Conn) {
 					delete(m.subListeners, snKey)
 				}
 				m.subListenersMu.Unlock()
+			}
+
+			if raw.Code == 91 {
+				var st struct {
+					SN     string `json:"sn"`
+					Status int    `json:"status"`
+				}
+				if json.Unmarshal(raw.Data, &st) == nil && st.SN != "" {
+					m.deviceStatusMu.Lock()
+					m.deviceStatus[st.SN] = st.Status
+					m.deviceStatusMu.Unlock()
+				}
 			}
 
 			if raw.State == 22 || raw.Message == "videoaddr" {
@@ -537,6 +561,7 @@ func (m *DaguManager) AcquireStream(ctx context.Context, sn string, streamID int
 	m.wsLock.Unlock()
 
 	if err != nil {
+		m.ReleaseStream(sn)
 		return "", fmt.Errorf("send videoplay: %w", err)
 	}
 
@@ -550,9 +575,30 @@ func (m *DaguManager) AcquireStream(ctx context.Context, sn string, streamID int
 		time.Sleep(800 * time.Millisecond)
 		return resAddr, nil
 	case <-time.After(8 * time.Second):
+		m.cleanupFailedSession(sn, session)
+		m.deviceStatusMu.Lock()
+		st, hasSt := m.deviceStatus[sn]
+		m.deviceStatusMu.Unlock()
+		if hasSt && st == 0 {
+			return "", fmt.Errorf("dagu camera %s is offline (status=0); timeout waiting for videoaddr", sn)
+		}
 		return "", errors.New("timeout waiting for dagu videoaddr")
 	case <-ctx.Done():
+		m.cleanupFailedSession(sn, session)
 		return "", ctx.Err()
+	}
+}
+
+func (m *DaguManager) cleanupFailedSession(sn string, session *DaguPlaySession) {
+	m.sessionsMu.Lock()
+	defer m.sessionsMu.Unlock()
+	cur, ok := m.sessions[sn]
+	if !ok || cur != session {
+		return
+	}
+	cur.RefCnt--
+	if cur.RefCnt <= 0 && cur.StreamAddr == "" {
+		delete(m.sessions, sn)
 	}
 }
 
