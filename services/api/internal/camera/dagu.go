@@ -602,6 +602,21 @@ func (m *DaguManager) cleanupFailedSession(sn string, session *DaguPlaySession) 
 	}
 }
 
+// GetDeviceStatus returns the last reported WSS device status (0=offline, 1=online)
+// and whether a status has been received yet.
+func (m *DaguManager) GetDeviceStatus(sn string) (int, bool) {
+	m.deviceStatusMu.Lock()
+	defer m.deviceStatusMu.Unlock()
+	status, ok := m.deviceStatus[sn]
+	return status, ok
+}
+
+// EnsureSubscribed guarantees the WSS connection is active and subscribed to sn
+// so deviceStatus[sn] is populated without waking the physical camera.
+func (m *DaguManager) EnsureSubscribed(ctx context.Context, sn string) error {
+	return m.ensureWSS(ctx, sn)
+}
+
 // HasActiveSession checks if an active play session with live stream address exists.
 func (m *DaguManager) HasActiveSession(sn string) bool {
 	m.sessionsMu.Lock()

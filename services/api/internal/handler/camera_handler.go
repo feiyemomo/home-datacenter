@@ -1319,6 +1319,20 @@ func (h *CameraHandler) Frame(c *gin.Context) {
 	// layer applied.
 	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 
+	isDagu := strings.EqualFold(cam.Vendor, "dagu") || strings.EqualFold(cam.Vendor, "daguiot")
+	if isDagu {
+		sn := cam.Host
+		if sn == "" {
+			sn = "6912200023929742"
+		}
+		mgr := camera.GetGlobalDaguManager()
+		if devStatus, ok := mgr.GetDeviceStatus(sn); (ok && devStatus == 0) || cam.Status == "offline" {
+			h.frameCache.Delete(cam.StreamName)
+			utils.Fail(c, http.StatusBadGateway, "dagu camera is offline")
+			return
+		}
+	}
+
 	// Cache lookup. A hit within TTL is returned verbatim
 	// without contacting go2rtc, which collapses cold-stream cost
 	// during burst traffic. Multi-camera split-screen passes nocache=1
@@ -1338,7 +1352,7 @@ func (h *CameraHandler) Frame(c *gin.Context) {
 		}
 	}
 
-	if strings.EqualFold(cam.Vendor, "dagu") || strings.EqualFold(cam.Vendor, "daguiot") {
+	if isDagu {
 		sn := cam.Host
 		if sn == "" {
 			sn = "6912200023929742"

@@ -79,38 +79,50 @@ func (h *HealthChecker) tick(ctx context.Context) {
 }
 
 func (h *HealthChecker) probe(ctx context.Context, c model.Camera) {
-	if strings.EqualFold(c.Vendor, "dagu") || strings.EqualFold(c.Vendor, "daguiot") {
-		// Dagu 4G cameras are managed via WSS cloud signaling and battery/on-demand sleep.
-		// Always keep status as online unless marked offline.
-		now := time.Now()
-		status := "online"
-		h.resetFailCount(c.ID)
-		h.Registry.UpdateStatus(c.ID, status, &now)
-		return
-	}
-
-	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.RTSPPort))
-	d := net.Dialer{Timeout: h.Timeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
 	status := "online"
 	now := time.Now()
-	if err != nil {
-		conn = nil
-		// Debounce: require FailThreshold consecutive failures
-		// before marking offline. This prevents transient network
-		// blips (WiFi interference, AC controller hiccups, ARP
-		// cache misses) from causing false offline→online flapping
-		// that triggers unnecessary Frigate config pushes.
-		fails := h.incFailCount(c.ID)
-		if fails < h.FailThreshold {
-			return // skip this tick, camera still considered online
+	if strings.EqualFold(c.Vendor, "dagu") || strings.EqualFold(c.Vendor, "daguiot") {
+		sn := c.Host
+		if sn == "" {
+			sn = "6912200023929742"
 		}
-		status = "offline"
+		mgr := GetGlobalDaguManager()
+		devStatus, ok := mgr.GetDeviceStatus(sn)
+		if !ok {
+			probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			_ = mgr.EnsureSubscribed(probeCtx, sn)
+			cancel()
+			devStatus, ok = mgr.GetDeviceStatus(sn)
+		}
+		if ok && devStatus == 0 {
+			status = "offline"
+			h.incFailCount(c.ID)
+		} else {
+			h.resetFailCount(c.ID)
+		}
+		h.Registry.UpdateStatus(c.ID, status, &now)
 	} else {
-		_ = conn.Close()
-		h.resetFailCount(c.ID)
+		addr := net.JoinHostPort(c.Host, strconv.Itoa(c.RTSPPort))
+		d := net.Dialer{Timeout: h.Timeout}
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			conn = nil
+			// Debounce: require FailThreshold consecutive failures
+			// before marking offline. This prevents transient network
+			// blips (WiFi interference, AC controller hiccups, ARP
+			// cache misses) from causing false offline→online flapping
+			// that triggers unnecessary Frigate config pushes.
+			fails := h.incFailCount(c.ID)
+			if fails < h.FailThreshold {
+				return // skip this tick, camera still considered online
+			}
+			status = "offline"
+		} else {
+			_ = conn.Close()
+			h.resetFailCount(c.ID)
+		}
+		h.Registry.UpdateStatus(c.ID, status, &now)
 	}
-	h.Registry.UpdateStatus(c.ID, status, &now)
 
 	// Check for status transition.
 	prev := h.getPrevStatus(c.ID)

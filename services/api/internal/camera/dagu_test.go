@@ -126,10 +126,8 @@ func TestDaguAcquireStreamOfflineCleanup(t *testing.T) {
 		t.Fatalf("expected no leaked session entry in mgr.sessions[%s]", sn)
 	}
 
-	mgr.deviceStatusMu.Lock()
-	status, ok := mgr.deviceStatus[sn]
-	mgr.deviceStatusMu.Unlock()
+	status, ok := mgr.GetDeviceStatus(sn)
 	if !ok || status != 0 {
-		t.Fatalf("expected deviceStatus[%s]=0 (ok=true), got status=%d ok=%v", sn, status, ok)
+		t.Fatalf("expected GetDeviceStatus(%s)=0 (ok=true), got status=%d ok=%v", sn, status, ok)
 	}
 }
